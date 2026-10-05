@@ -37,7 +37,7 @@ import os
 from pathlib import Path
 source = Path(os.environ['ESP2_MAIN_SOURCE']).read_text()
 start = source.index('aquarium::extension::TargetAverage current_target() {')
-end = source.index('\nString format_temperature', start)
+end = source.index('\nbool report_water_decision', start)
 Path('.build/esp2_current_target.inc').write_text(source[start:end])
 PYTHON
 c++ -std=c++17 -Wall -Wextra -Werror \
