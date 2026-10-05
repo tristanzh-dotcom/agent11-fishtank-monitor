@@ -140,6 +140,26 @@ void water_display_crosses_only_the_query_path() {
   assert(!rx::accept(&reducer, malformed, 3000U, kKey));
 }
 
+void saved_round_offline_reaches_query_as_inactive() {
+  ext::WaterPreparationController controller;
+  controller.observe({1000U, ext::SwitchState::on, 24.0, 26.3});
+  ext::Snapshot source{};
+  source.sampled_at_ms = 2000U;
+  source.water_temperature_c = 26.3F;
+  source.water_state = controller.displayState(ext::SwitchState::offline, true);
+  rx::Reducer reducer{};
+  assert(rx::accept(&reducer, ext::encode(source, 9U, 1U, kKey), 2000U, kKey));
+  const auto state = rx::freshState(reducer, 2000U);
+  assert(state.water_state == rx::WaterDisplayState::inactive);
+  aquarium::transport::DailyTemperatureSummary summary{};
+  summary.snapshot.sampled_at = {2026, 10, 5, 12, 0, 0, true};
+  const auto query = aquarium::transport::temperature_query_body(summary, {
+      static_cast<double>(*state.water_temperature_c), state.fresh,
+      static_cast<aquarium::transport::WaterQueryState>(state.water_state)});
+  assert(query == aquarium::transport::daily_summary_body(summary) +
+      "\n养水缸：26.3°C（未养水）");
+}
+
 void longest_query_stays_inside_existing_cloud_limit() {
   using namespace aquarium::transport;
   DailyTemperatureSummary summary{};
@@ -166,6 +186,7 @@ int main() {
   actual_target_route_keeps_the_valid_return_probe();
   grass_relay_retains_source_expiry_and_target_weight();
   water_display_crosses_only_the_query_path();
+  saved_round_offline_reaches_query_as_inactive();
   longest_query_stays_inside_existing_cloud_limit();
   std::cout << "water query integration and Tab5 compatibility tests passed\n";
 }
