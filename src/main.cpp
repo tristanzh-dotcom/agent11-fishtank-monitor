@@ -1,6 +1,7 @@
 #include "active_event_snapshot.hpp"
 #include "bark_notifier.hpp"
 #include "config.hpp"
+#include "temp_config_runtime.hpp"
 #include "delivery_coordinator.hpp"
 #include "ds18b20_reader.hpp"
 #include "heartbeat_contract.hpp"
@@ -36,11 +37,17 @@
 
 namespace {
 
+#if __has_include("temp_config_secret.hpp")
+#include "temp_config_secret.hpp"
+#else
+#include "temp_config_secret.example.hpp"
+#endif
+
 #if !defined(AQUARIUM_DISABLE_TAB5_LAN)
 #include "tab5_lan_secret.hpp"
 #endif
 
-constexpr char kFirmwareVersion[] = "esp1-air-observe-20260926.1";
+constexpr char kFirmwareVersion[] = "esp1-temp-config-20261018.1";
 constexpr std::uint8_t kOneWirePin = 4;
 constexpr std::time_t kMinimumReasonableEpochSeconds = 1700000000;
 constexpr std::size_t kDiagnosticLogCapacity =
@@ -62,6 +69,34 @@ std::array<aquarium::TemperatureEngine, 3> auxiliary_engines{
     aquarium::TemperatureEngine(runtime_config.auxiliary_tanks[0].policy),
     aquarium::TemperatureEngine(runtime_config.auxiliary_tanks[1].policy),
     aquarium::TemperatureEngine(runtime_config.auxiliary_tanks[2].policy)};
+
+aquarium::temp_cfg::Config current_temperature_config() {
+  aquarium::temp_cfg::Config config{};
+  for (unsigned i = 0; i < config.size(); ++i) {
+    const auto& policy = i == 0 ? runtime_config.policy
+                               : runtime_config.auxiliary_tanks[i-1].policy;
+    config[i] = {static_cast<std::uint8_t>(i+1),
+                 {static_cast<std::uint8_t>(policy.low_critical_c * 2),
+                  static_cast<std::uint8_t>(policy.low_attention_c * 2),
+                  static_cast<std::uint8_t>(policy.high_attention_c * 2),
+                  static_cast<std::uint8_t>(policy.high_critical_c * 2)}};
+  }
+  return config;
+}
+
+void apply_temperature_config(const aquarium::temp_cfg::Config& config, void*) {
+  if (!aquarium::temp_cfg::valid_config(config)) return;
+  // Called only by boot loading or the serial main-loop configuration poll.
+  // Validation precedes every mutation; this block performs no I/O or publishing.
+  aquarium::apply_temperature_thresholds(runtime_config.policy, config[0].thresholds);
+  engine.update_thresholds(config[0].thresholds);
+  for (unsigned i = 0; i < auxiliary_engines.size(); ++i) {
+    aquarium::apply_temperature_thresholds(runtime_config.auxiliary_tanks[i].policy,
+                                           config[i+1].thresholds);
+    auxiliary_engines[i].update_thresholds(config[i+1].thresholds);
+  }
+}
+// End temperature configuration application.
 aquarium::transport::ScopedEventOutbox auxiliary_delivery(16);
 aquarium::transport::DailySummaryScheduler daily_summary;
 aquarium::extension_lan::State extension_state{};
@@ -676,6 +711,8 @@ void setup() {
                     static_cast<std::uint32_t>(esp_reset_reason()));
   persist_diagnostic_log();
   connect_wifi(monotonic_millis());
+  aquarium::temp_cfg::begin(current_temperature_config(), apply_temperature_config,
+                            nullptr, kTempConfigKey.data(), kTempConfigKey.size());
   heartbeat.begin_time_sync();
   reader.begin();
   aquarium::extension_lan::begin();
@@ -787,7 +824,11 @@ void loop() {
     send_connectivity_notice(grass_notice_pending, true);
   }
 
-  // Account for elapsed notification time before sampling and summary freshness.
+  // Finish configuration work outside sampling/publishing, then refresh time
+  // after any NVS latency before freshness and sample scheduling decisions.
+  now_ms = monotonic_millis();
+  aquarium::temp_cfg::tick(now_ms);
+  // Account for elapsed notification/configuration time before sampling.
   now_ms = monotonic_millis();
   latest_extension_state = aquarium::extension_lan::snapshot(now_ms);
   grass_state = aquarium::grass_lan::snapshot(now_ms);

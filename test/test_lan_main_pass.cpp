@@ -28,6 +28,9 @@ void record_extension_packet(const ext::State&) {}
 void record_grass_packet(const grass::State&) {}
 void connect_wifi(std::uint64_t) {}
 void observe_time_sync() {}
+namespace aquarium::temp_cfg {
+void tick(std::uint64_t) {}  // This regression exercises LAN connectivity only.
+}
 
 void queue_grass(unsigned sequence) {
   grass::State s{};

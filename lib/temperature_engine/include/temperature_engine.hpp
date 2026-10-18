@@ -56,6 +56,18 @@ struct TemperaturePolicy {
   std::uint64_t reminder_interval_ms = 60U * 60U * 1000U;
 };
 
+// Half-degree ticks, in wire order. Only these four parameters are writable.
+struct TemperatureThresholds {
+  std::uint8_t low_critical;
+  std::uint8_t low_attention;
+  std::uint8_t high_attention;
+  std::uint8_t high_critical;
+};
+
+bool valid_temperature_thresholds(const TemperatureThresholds& thresholds);
+bool apply_temperature_thresholds(TemperaturePolicy& policy,
+                                  const TemperatureThresholds& thresholds);
+
 struct TemperatureEvent {
   EventType type;
   EventState state;
@@ -69,6 +81,7 @@ struct TemperatureEvent {
 class TemperatureEngine {
  public:
   explicit TemperatureEngine(TemperaturePolicy policy = {});
+  bool update_thresholds(const TemperatureThresholds& thresholds);
   std::vector<TemperatureEvent> ingest(const TemperatureSample& sample);
 
  private:

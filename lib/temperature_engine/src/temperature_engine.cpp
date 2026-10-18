@@ -17,6 +17,39 @@ bool has_elapsed(std::uint64_t now_ms, std::uint64_t started_at_ms,
 TemperatureEngine::TemperatureEngine(TemperaturePolicy policy)
     : policy_(policy) {}
 
+bool valid_temperature_thresholds(const TemperatureThresholds& t) {
+  return t.low_critical >= 40U && t.high_critical <= 64U &&
+         t.low_critical < t.low_attention &&
+         t.low_attention < t.high_attention &&
+         t.high_attention < t.high_critical;
+}
+
+bool apply_temperature_thresholds(TemperaturePolicy& policy,
+                                  const TemperatureThresholds& t) {
+  if (!valid_temperature_thresholds(t)) return false;
+  policy.low_critical_c = t.low_critical / 2.0;
+  policy.low_attention_c = policy.low_recovery_c = t.low_attention / 2.0;
+  policy.high_attention_c = policy.high_recovery_c = t.high_attention / 2.0;
+  policy.high_critical_c = t.high_critical / 2.0;
+  return true;
+}
+
+bool TemperatureEngine::update_thresholds(const TemperatureThresholds& t) {
+  if (!valid_temperature_thresholds(t)) return false;
+  if (policy_.low_critical_c == t.low_critical / 2.0 &&
+      policy_.low_attention_c == t.low_attention / 2.0 &&
+      policy_.high_attention_c == t.high_attention / 2.0 &&
+      policy_.high_critical_c == t.high_critical / 2.0) return true;
+  apply_temperature_thresholds(policy_, t);
+  high_candidate_started_at_ms_.reset();
+  high_critical_candidate_started_at_ms_.reset();
+  high_recovery_started_at_ms_.reset();
+  low_candidate_started_at_ms_.reset();
+  low_critical_candidate_started_at_ms_.reset();
+  low_recovery_started_at_ms_.reset();
+  return true;
+}
+
 std::vector<TemperatureEvent> TemperatureEngine::ingest(
     const TemperatureSample& sample) {
   std::vector<TemperatureEvent> events;

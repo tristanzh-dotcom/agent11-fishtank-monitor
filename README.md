@@ -139,6 +139,25 @@ Timer，以及离线一次、重复离线不提醒、恢复一次和重复恢复
 如果显式启用 MQTT，原遥测和事件 Topic/JSON 契约保持不变。`cloud/bark-forwarder/`
 仅作为未部署的历史可选适配器保留，不需要为当前 MVP 创建任何云资源。
 
+## ESP1 运行时温度阈值
+
+ESP1 支持四缸完整阈值集合的签名 UDP 配置（35116），使用独立配置密钥、启动挑战、
+版本检查和双槽保存。修改只更新四个温度阈值与对应恢复边界，保留活动告警和其他诊断状态。
+协议、失败处理及后续 Web 接入边界见[设计方案](docs/superpowers/specs/2026-10-18-esp1-runtime-temperature-settings-design.md)。
+
+私有构建使用被 Git 忽略的 `include/temp_config_secret.hpp`，声明与
+`include/temp_config_secret.example.hpp` 相同的 `kTempConfigKey`。密钥必须为独立的 32 字节，
+不得复用遥测密钥或提交仓库。缺少私有头文件、长度错误或全零占位时，配置读写入口关闭，
+原温度监测继续运行。本次只完成软件实现与构建，未准备真实密钥、接入 Web 或刷写设备。
+
+macOS 主机针对性检查（CommonCrypto；核心测试另用系统 zlib）：
+
+```sh
+sh test/run_temperature_settings.sh
+```
+
+该检查覆盖真实协议、持久化故障注入、运行适配和主循环边界，不替代真机断电恢复或 Bark/Tab5 验收。
+
 ## 本地验证
 
 ```sh
