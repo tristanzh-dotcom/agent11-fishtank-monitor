@@ -64,3 +64,7 @@ Interfaces: begin(Config, Apply, context, key bytes/length) 在 setup 加载；t
 - 私有配置密钥头文件未配置，使用全零示例，配置入口关闭。此镜像仅作编译验证，不能表示真机配置功能可用；含其他既有凭据的本地镜像不导出。
 - `git diff --check` 通过；保留既有设计文档修改及未跟踪 .DS_Store，未提交或执行其他 Git 写操作。
 - 最高证据阶段：主机测试 + ESP1 目标构建。未执行刷写、真实 UDP 配置、物理断电恢复、Bark/Tab5 现场验证或长时观察；未修改 Web、ESP2、ESP3、Agent13，未准备真实密钥。
+
+## 软件包保存（2026-10-18）
+
+TZ 随后授权生成并保存刷写软件包。已冻结为 `.build/releases/2026-10-18-esp1-temp-config-unconfigured.tar.gz`，保留密钥未配置/入口关闭状态，未刷写。文件清单、摘要和验证见[软件包记录](../../verification/2026-10-18-esp1-temp-config-package.md)。
