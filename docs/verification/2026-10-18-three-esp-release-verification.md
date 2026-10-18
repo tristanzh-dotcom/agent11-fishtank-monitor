@@ -1,5 +1,19 @@
 # ESP1 / ESP2 / ESP3 真实密钥发布验证（2026-10-18）
 
+## 最终实机进度：三台已刷写，正式Web联调通过
+
+ESP1/ESP2/ESP3均已完成实时身份、分区及私有镜像摘要核对，仅写应用0x10000，write_flash与独立verify_flash通过，NVS、bootloader、分区表保留。ESP3镜像版本 `esp3-temp-config-20261018.1`；35秒运行观察收到诊断应答、有效探头采样和3次成功UDP发送，无发送失败或panic。启动日志未捕获，其版本由读回镜像摘要确认，配置密钥及接口由实际TCF1签名应答确认。
+
+正式Web3000已有launchd服务已启用TCF1/WTC1读取与显式应用开关并重载。原LaunchAgent私有备份在Home Platform `.build/release-20261018/web-launchagent-before-fish-settings.plist`。未新建服务或改动其他环境配置。
+
+实机联调发现ESP2一次签名读取应答耗时3400ms（随后706/32/49ms），超过原Web每次1200ms等待；现有同步设备查询可推迟配置tick。新增真实UDP延迟3500ms的TCF1/WTC1回归，旧实现两者均失败。仅将两个Web客户端响应等待增至8000ms，保留鉴权、同报文有限重试与存储异常关闭写入规则；固件未再改动。客户端含新回归22/22通过，Web受影响HTTP/浏览器回归6/6通过，语法及diff检查通过。初次现场同值应用三台均曾返回成功，但后续ESP2读取超时，未计作验收通过；等待修复后完整重跑通过。
+
+正式HTTP /api/status、鱼缸页面、三台设备配置读取均200，所有角色available=true。六缸均normal且有当前值。进一步通过Web实际客户端读取三台现值、原样同值应用、再次读取，三台确认成功，阈值及配置版本均未变化（均版本0），没有改变用户阈值。只读WTC1状态显示inactive、editable=false、reason=not_active；当前不允许输入养水目标。未为验收人工启动养水或操作负载。
+
+现场结果保留在各ESP仓 `.build/release-20261018/espN-flash-result.json` 以及Home Platform `.build/release-20261018/formal-web-live-read.json`、`three-device-live-same-value.json`、`esp2-read-latency.json`；均为脱敏本地文件。没有声称新值持久化掉电测试、WTC1活动轮次修改/实际Bark手机收件、继电器物理动作或长期运行全部验收。此前手机快捷指令等待问题由TZ确认SmartLight接入后恢复，不归因为ESP1固件故障。
+
+以下“尚未刷写/尚未启用”属于先前阶段记录，以本节为准。软件与实机接口检查通过，不等于全部物理功能和长期验收完成。
+
 ## 最新进度：ESP2已刷写
 
 ESP2实时MCU身份匹配，两个串口别名均空闲。私有包、当前构建和源码摘要一致；读取实际分区表与构建一致，应用分区空间足够。仅写应用地址0x10000，write_flash及独立verify_flash均通过，NVS、bootloader和分区表保留。镜像版本为 `esp2-water-target-20261018.2`。
