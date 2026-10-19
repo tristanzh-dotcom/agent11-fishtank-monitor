@@ -122,6 +122,37 @@ int main(){
     MemoryStore no;no.states[0]=status;Controller empty(no,defaults,key,apply,&b);empty.load();
     assert(empty.source()==(status==ReadStatus::error?4:1) && no.writes==0);
   }
+  // Unknown reads must not create a version-1 write beside an unseen old version.
+  for (bool both_errors : {false, true}) {
+    MemoryStore unknown; Applied ua;
+    unknown.slots = {record(changed,10),record(changed,9)};
+    unknown.states = {ReadStatus::error,both_errors ? ReadStatus::error : ReadStatus::missing};
+    Controller uncertain(unknown,defaults,key,apply,&ua); uncertain.load(); uncertain.set_challenge(123);
+    assert(uncertain.source()==4 && uncertain.version()==0);
+    const auto before = unknown.slots;
+    unknown.states = {ReadStatus::present,ReadStatus::present};
+    expect(uncertain,request(3,200,0,changed),3);
+    assert(unknown.writes==0 && unknown.slots==before);
+    Controller recovered(unknown,defaults,key,apply,&ua); recovered.load(); recovered.set_challenge(123);
+    assert(recovered.version()==10);
+    expect(recovered,request(3,201,10,defaults),0);
+    assert(recovered.version()==11 && unknown.writes==1);
+  }
+  // An available trusted fallback is enough to establish the next version.
+  {
+    MemoryStore fallback_store; Applied fa;
+    fallback_store.slots[0]=record(changed,8);
+    fallback_store.states={ReadStatus::present,ReadStatus::error};
+    Controller trusted(fallback_store,defaults,key,apply,&fa); trusted.load(); trusted.set_challenge(123);
+    expect(trusted,request(3,202,8,defaults),0); assert(trusted.version()==9);
+  }
+  // Empty and fully read-but-corrupt stores keep their existing initialization behavior.
+  for (bool corrupt : {false,true}) {
+    MemoryStore fresh; Applied fa;
+    if(corrupt) fresh.states={ReadStatus::present,ReadStatus::present};
+    Controller initialized(fresh,defaults,key,apply,&fa); initialized.load(); initialized.set_challenge(123);
+    expect(initialized,request(3,203,0,changed),0); assert(initialized.version()==1 && fresh.writes==1);
+  }
   Key zero{};Controller disabled(store,defaults,zero,apply,&b);disabled.load();disabled.set_challenge(123);
   assert(!disabled.handle(request(1,70)));
   MemoryStore v5;v5.states[0]=ReadStatus::present;v5.slots[0]=record(defaults,5);

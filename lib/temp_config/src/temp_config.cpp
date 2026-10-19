@@ -101,10 +101,11 @@ Controller::Controller(Storage& storage, const Config& defaults, const Key& key,
 
 void Controller::load() {
   Config configs[2]{}; std::uint64_t versions[2]{}; bool valid[2]{};
-  bool error = false;
+  bool error = false; bool unknown_read = false;
   for (unsigned i = 0; i < 2; ++i) {
     Record r{}; const auto status = storage_.read(i,r);
     valid[i] = status == ReadStatus::present && decode_record(r,configs[i],versions[i]);
+    unknown_read |= status == ReadStatus::error;
     error |= status == ReadStatus::error || (status == ReadStatus::present && !valid[i]);
   }
   const bool conflict = valid[0] && valid[1] && versions[0] == versions[1] && !same(configs[0],configs[1]);
@@ -116,7 +117,7 @@ void Controller::load() {
     source_ = error || conflict ? 4 : 1;
     // A retained high-version conflicting slot could otherwise supersede a
     // newly acknowledged version-1 write on the next boot. Do not guess/erase.
-    write_closed_ = conflict;
+    write_closed_ = conflict || unknown_read;
   }
   if (valid_config(config_) && apply_ != nullptr) apply_(config_, context_);
 }
