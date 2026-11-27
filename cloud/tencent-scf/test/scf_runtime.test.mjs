@@ -30,7 +30,7 @@ test('creates a fresh COS client from current invocation environment credentials
     putObject() { throw new Error('invalid request must not write COS'); }
   }
   const event = {
-    requestContext: { http: { method: 'GET' } },
+    requestContext: { http: { method: 'GET', path: '/api/v1/devices/esp1/state' } },
     headers: {},
     body: '',
   };

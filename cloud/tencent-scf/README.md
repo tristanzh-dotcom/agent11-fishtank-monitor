@@ -1,4 +1,4 @@
-# 腾讯云 SCF 安全模式（MVP）
+# 腾讯云 SCF 固定两设备接入
 
 本目录提供一个 Node.js 20 云函数入口 `monitor.main_handler`，同时接收两类事件：
 
@@ -32,7 +32,7 @@ npm run build
 
 ## 心跳协议
 
-请求必须是 `POST application/json`，解码后不超过 2,048 字节：
+请求必须向函数 URL 根路径发送 `POST application/json`，解码后不超过 2,048 字节：
 
 ```json
 {
@@ -74,8 +74,9 @@ v1\n<sent_at_ms>\n<nonce>\n<sha256(原始 JSON 请求体)>
 旧读数或 `0` 伪造。`active_events` 最多七项，按事件类型去重；`sensor_fault` 的
 `display_c` 必须为 `null`。心跳签名原文仍为 `v1`，并覆盖包含这些字段的原始请求体。
 
-成功心跳会覆盖私有 COS 对象 `devices/esp1/state.json`，内部状态版本为 2。该对象
-不是公开 API，且不会用作历史日志。
+北京成功心跳覆盖私有 COS 对象 `devices/esp1/state.json`，上海 `device_id=esp-sh1`
+覆盖 `devices/esp-sh1/state.json`，内部状态版本为 2。设备使用各自独立的 HMAC 密钥。
+COS 对象由固定设备身份生成，配置中没有可改写对象路径的字段，每项只保存最新状态。
 
 ## 只读状态 API
 
@@ -106,6 +107,22 @@ Authorization: Bearer <STATE_READ_TOKEN>
 接口只返回对应中文提示，不展示旧温度；现有 `/state` JSON 投影保持不变。该接口只读，
 不会写 COS、刷新在线时间或触发 Bark。
 
+上海家人手机的“上海查询”快捷指令使用同一函数 URL，加上以下路径和请求头。
+
+```text
+GET /api/v1/devices/esp-sh1/temperature-summary
+Authorization: Bearer <SHANGHAI_STATE_READ_TOKEN>
+```
+
+请求头中的令牌在手机和云函数环境变量中私下配置。快捷指令显示返回的纯文本即可。
+上海快照使用 `main_c` 表达单探头读数，`sump_c` 为 `null`，摘要沿用 768 字节 UTF-8
+上限和十分钟新鲜度规则。摘要正文由上海设备生成，包含采样时间、温度告警、保护原因
+及最近确认的开关状态。云端只发送各自的离线/恢复通知。
+
+北京的 `/api/v1/devices/tank01/state` 和 `/api/v1/devices/tank01/temperature-summary`
+兼容别名始终读取 `esp1` 对象。上海只开放上述摘要读取路径。两地只读令牌限定各自
+设备范围，交叉令牌、交叉签名、未知身份、未知路径和错误 HTTP 方法均被拒绝。
+
 软件模拟设备可用于硬件到货前的真实函数 URL 验证。变量只在当前终端进程中提供，
 脚本输出仅包含 HTTP 状态，不打印 URL、密钥、nonce 或签名：
 
@@ -117,16 +134,37 @@ npm run simulate-heartbeat
 
 ## 云函数环境变量
 
-单一函数 `fishtank-monitor` 配置以下全部变量：
+单一函数 `fishtank-monitor` 保留以下北京及共用变量。
 
 - `COS_BUCKET=fishtank-monitor-1454792551`
 - `COS_REGION=ap-shanghai`
-- `DEVICE_SECRETS_JSON`：例如一个仅包含 `esp1` 的 JSON 对象；不要写入代码或聊天。
+- `DEVICE_SECRETS_JSON` 为仅包含 `esp1` 的 JSON 对象，在控制台私下输入。
 - `DEVICE_IDS=esp1`
 - `OFFLINE_AFTER_MS=900000`
 - `BARK_KEY`：在控制台私下输入，不写入代码、URL 或聊天。
 - `STATE_READ_TOKEN`：32–256 字符、独立于 `DEVICE_SECRETS_JSON` 的只读令牌；仅在
   控制台私下输入，不能写入仓库、URL、聊天或设备固件。
+
+上海新增三个独立字段，按入口延迟验证。
+
+- `SHANGHAI_DEVICE_SECRET` 为 16–256 字符的上传 HMAC 密钥，固定绑定 `esp-sh1`。
+- `SHANGHAI_STATE_READ_TOKEN` 为 32–256 字符的上海只读令牌。
+- `SHANGHAI_BARK_KEY` 为 4–256 字符的上海 Bark 收件凭据。TZ 于 2026-11-13
+  确认北京调试期间临时使用本人 iPhone，可与北京 `BARK_KEY` 相同；到上海后
+  单独替换为上海家人手机的凭据。上传密钥和查询令牌仍必须两地独立。
+
+三项完整且有效时启用上海上传、读取和 Timer 处理。上海上传密钥与北京上传密钥及
+北京只读令牌分别独立，上海只读令牌与两地上传密钥及北京只读令牌分别独立。
+配置相同凭据时上海项会被拒绝。上海缺失或非法时，北京有效入口继续使用原有配置。
+上海摘要返回 503 中文提示，上传返回 401。上海三项全部缺失时 Timer 仅处理北京，
+上海部分配置或非法配置使 Timer 的 `failed` 增加 1，北京仍独立处理。
+单设备 COS、Bark 或配置失败也会计入 `failed`，继续处理另一设备。
+
+`DEVICE_IDS` 继续固定为 `esp1`，`DEVICE_SECRETS_JSON` 继续只接受北京项，未知设备项
+会被拒绝。上海身份、COS 对象和展示名称为源码中的固定绑定，凭据字段只接受字符串。
+`OFFLINE_AFTER_MS` 沿用原范围校验并同时作用于两地，默认十五分钟。Timer 保持每五分钟
+触发。上海离线/恢复标题使用“上海南美缸”，发送至 `SHANGHAI_BARK_KEY`。北京标题及
+收件配置保留现有值。共用函数和基础设施的故障仍可能同时影响两地。
 
 COS SDK 每次调用都只读取腾讯 SCF 运行环境注入的最新临时凭据环境变量：
 `TENCENTCLOUD_SECRETID`、`TENCENTCLOUD_SECRETKEY`、
@@ -145,8 +183,9 @@ COS 存储桶必须复核为私有读写、单可用区、SSE-COS、版本控制
 - 定时器：已启用 `fishtank-monitor-offline-check`，每 5 分钟运行一次，事件类型为
   `Timer`，Cron 为 `0 */5 * * * * *`。
 - 运行角色：仅允许对
-  `fishtank-monitor-1454792551/devices/esp1/state.json` 执行 COS
-  GetObject/PutObject。
+  `fishtank-monitor-1454792551/devices/esp1/state.json` 及
+  `fishtank-monitor-1454792551/devices/esp-sh1/state.json` 执行 COS GetObject/PutObject。
+  上海对象权限扩展在后续云端发布授权后执行。
 
 Bark 采用“提醒优先”的至少一次投递：若 Bark 已成功但紧随其后的 COS 状态写入失败，
 下一轮可能重复同一条状态切换提醒；这比漏掉离线报警更安全。
@@ -158,6 +197,9 @@ Bark 采用“提醒优先”的至少一次投递：若 Bark 已成功但紧随
 上传部署包、输入 Bark/设备密钥、启用公网 URL 和启用定时器是四个独立确认点。
 本次新版部署包已按授权发布；`STATE_READ_TOKEN` 不随代码包上传，继续由现有私下配置提供。
 之后仍需真机刷写、Wi-Fi/NTP、真实心跳、Bark 与下游读取验收。
+
+2026-11-12 上海增量目前只完成本地代码与定向软件检查。上海环境变量、运行角色权限、
+云端发布、真实心跳、手机 Bark 收件及蜂窝网络快捷查询留待对应授权阶段验证。
 
 ## 2026-07-17 云端验收记录
 

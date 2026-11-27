@@ -101,3 +101,57 @@ test('rejects missing, malformed, or unsafe configuration', () => {
     /COS_BUCKET/,
   );
 });
+
+const twoDevices = {
+  ...base,
+  DEVICE_SECRETS_JSON: JSON.stringify({ esp1: 'synthetic-beijing-secret' }),
+  DEVICE_IDS: 'esp1',
+  STATE_READ_TOKEN: 'synthetic-beijing-token-0000000000',
+  BARK_KEY: 'synthetic-beijing-bark',
+  SHANGHAI_DEVICE_SECRET: 'synthetic-shanghai-secret',
+  SHANGHAI_STATE_READ_TOKEN: 'synthetic-shanghai-token-000000000',
+  SHANGHAI_BARK_KEY: 'synthetic-shanghai-bark',
+};
+
+test('binds Shanghai configuration to its fixed identity, token and Bark recipient', () => {
+  const heartbeat = readHeartbeatConfig(twoDevices, 'esp-sh1');
+  assert.deepEqual(heartbeat.deviceSecrets, { 'esp-sh1': 'synthetic-shanghai-secret' });
+  assert.equal(readStateApiConfig(twoDevices, 'esp-sh1').readToken, 'synthetic-shanghai-token-000000000');
+  const offline = readOfflineConfig(twoDevices, 'esp-sh1');
+  assert.deepEqual(offline.deviceIds, ['esp-sh1']);
+  assert.equal(offline.barkKey, 'synthetic-shanghai-bark');
+  assert.equal(offline.offlineAfterMs, 900_000);
+  for (const reader of [readHeartbeatConfig, readStateApiConfig, readOfflineConfig]) {
+    assert.throws(() => reader(twoDevices, 'arbitrary-device'), /device/i);
+  }
+});
+
+test('rejects incomplete Shanghai fields and credentials shared across device boundaries locally', () => {
+  for (const changes of [
+    { SHANGHAI_DEVICE_SECRET: undefined },
+    { SHANGHAI_DEVICE_SECRET: 'x'.repeat(257) },
+    { SHANGHAI_STATE_READ_TOKEN: undefined },
+    { SHANGHAI_BARK_KEY: undefined },
+    { SHANGHAI_BARK_KEY: 'x'.repeat(257) },
+    { SHANGHAI_DEVICE_SECRET: 'synthetic-beijing-secret' },
+    { SHANGHAI_STATE_READ_TOKEN: twoDevices.STATE_READ_TOKEN },
+    {
+      SHANGHAI_DEVICE_SECRET: 'synthetic-shared-secret-and-token-00',
+      SHANGHAI_STATE_READ_TOKEN: 'synthetic-shared-secret-and-token-00',
+    },
+  ]) {
+    const configuration = { ...twoDevices, ...changes };
+    assert.throws(() => readStateApiConfig(configuration, 'esp-sh1'), /SHANGHAI/);
+    assert.equal(readStateApiConfig(configuration).readToken, twoDevices.STATE_READ_TOKEN);
+    assert.deepEqual(readOfflineConfig(configuration).deviceIds, ['esp1']);
+    assert.deepEqual(Object.keys(readHeartbeatConfig(configuration).deviceSecrets), ['esp1']);
+  }
+});
+
+test('allows the approved temporary shared Bark phone while keeping Shanghai credentials separate', () => {
+  const configuration = { ...twoDevices, SHANGHAI_BARK_KEY: twoDevices.BARK_KEY };
+  assert.equal(readOfflineConfig(configuration, 'esp-sh1').barkKey, twoDevices.BARK_KEY);
+  assert.equal(readStateApiConfig(configuration, 'esp-sh1').readToken, twoDevices.SHANGHAI_STATE_READ_TOKEN);
+  assert.deepEqual(readHeartbeatConfig(configuration, 'esp-sh1').deviceSecrets,
+    { 'esp-sh1': twoDevices.SHANGHAI_DEVICE_SECRET });
+});

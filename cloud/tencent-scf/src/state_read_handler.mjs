@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 const DEVICE_ID = 'esp1';
 const STATE_PATH = `/api/v1/devices/${DEVICE_ID}/state`;
 export const TEMPERATURE_SUMMARY_PATH = `/api/v1/devices/${DEVICE_ID}/temperature-summary`;
+export const SHANGHAI_TEMPERATURE_SUMMARY_PATH = '/api/v1/devices/esp-sh1/temperature-summary';
 const LEGACY_STATE_PATH = '/api/v1/devices/tank01/state';
 const LEGACY_TEMPERATURE_SUMMARY_PATH = '/api/v1/devices/tank01/temperature-summary';
 export const LEGACY_TEMPERATURE_SUMMARY = LEGACY_TEMPERATURE_SUMMARY_PATH;
@@ -97,9 +98,9 @@ function projectEvent(event) {
   };
 }
 
-function projectState(state) {
+function projectState(state, deviceId) {
   if (!state || typeof state !== 'object' || state.schemaVersion !== 2
-    || state.deviceId !== DEVICE_ID
+    || state.deviceId !== deviceId
     || !Number.isSafeInteger(state.lastSeenAtMs) || state.lastSeenAtMs < 0
     || !isNullableTemperature(state.mainC) || !isNullableTemperature(state.sumpC)
     || !['online', 'offline', 'unknown'].includes(state.connectivityStatus)
@@ -113,7 +114,7 @@ function projectState(state) {
 
   return {
     schema_version: 1,
-    device_id: DEVICE_ID,
+    device_id: deviceId,
     timestamp_ms: state.lastSeenAtMs,
     display_c: state.mainC,
     return_c: state.sumpC,
@@ -145,9 +146,9 @@ function isWellFormedText(value) {
   return true;
 }
 
-function readTemperatureSummary(state, nowMs) {
+function readTemperatureSummary(state, nowMs, deviceId) {
   if (state === null) return { kind: 'text', body: NO_TEMPERATURE_DATA };
-  if (projectState(state) === null) return { kind: 'error' };
+  if (projectState(state, deviceId) === null) return { kind: 'error' };
   if (state.connectivityStatus === 'offline') {
     return { kind: 'text', body: OFFLINE_TEMPERATURE_DATA };
   }
@@ -179,7 +180,10 @@ function readTemperatureSummary(state, nowMs) {
   return { kind: 'text', body: snapshot.summaryText };
 }
 
-export function createStateReadHandler({ store, readToken, clock = Date.now }) {
+export function createStateReadHandler({ store, readToken, deviceId = DEVICE_ID, clock = Date.now }) {
+  if (deviceId !== DEVICE_ID && deviceId !== 'esp-sh1') {
+    throw new TypeError('Unsupported read device');
+  }
   if (!store || typeof store.getDeviceState !== 'function') {
     throw new TypeError('A state store is required');
   }
@@ -189,17 +193,19 @@ export function createStateReadHandler({ store, readToken, clock = Date.now }) {
 
   return async function stateReadHandler(event) {
     const path = requestPath(event);
-    const isSummaryPath = path === TEMPERATURE_SUMMARY_PATH
-      || path === LEGACY_TEMPERATURE_SUMMARY_PATH;
-    const isStatePath = path === STATE_PATH || path === LEGACY_STATE_PATH;
+    const isSummaryPath = deviceId === 'esp-sh1'
+      ? path === SHANGHAI_TEMPERATURE_SUMMARY_PATH
+      : path === TEMPERATURE_SUMMARY_PATH || path === LEGACY_TEMPERATURE_SUMMARY_PATH;
+    const isStatePath = deviceId === DEVICE_ID
+      && (path === STATE_PATH || path === LEGACY_STATE_PATH);
+    if (!isStatePath && !isSummaryPath) {
+      return jsonResponse(400, { ok: false, error: 'invalid_device_id' });
+    }
     if (requestMethod(event) !== 'GET') {
       if (isSummaryPath) {
         return textResponse(405, '仅允许 GET 请求。');
       }
       return jsonResponse(405, { ok: false, error: 'method_not_allowed' });
-    }
-    if (!isStatePath && !isSummaryPath) {
-      return jsonResponse(400, { ok: false, error: 'invalid_device_id' });
     }
     if (!matchesReadToken(authorizationHeader(event), readToken)) {
       if (isSummaryPath) {
@@ -209,9 +215,9 @@ export function createStateReadHandler({ store, readToken, clock = Date.now }) {
     }
 
     try {
-      const state = await store.getDeviceState(DEVICE_ID);
+      const state = await store.getDeviceState(deviceId);
       if (isSummaryPath) {
-        const summary = readTemperatureSummary(state, clock());
+        const summary = readTemperatureSummary(state, clock(), deviceId);
         if (summary.kind === 'error') {
           return textResponse(503, '温度数据暂不可用。');
         }
@@ -220,7 +226,7 @@ export function createStateReadHandler({ store, readToken, clock = Date.now }) {
       if (state === null) {
         return jsonResponse(404, { ok: false, error: 'state_not_found' });
       }
-      const projected = projectState(state);
+      const projected = projectState(state, deviceId);
       if (projected === null) {
         return jsonResponse(503, { ok: false, error: 'state_unavailable' });
       }

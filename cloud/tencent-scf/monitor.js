@@ -4,6 +4,7 @@ const { createSerializedHandler } = require('./serializer.js');
 
 const TEMPERATURE_SUMMARY_PATH = '/api/v1/devices/esp1/temperature-summary';
 const LEGACY_TEMPERATURE_SUMMARY_PATH = '/api/v1/devices/tank01/temperature-summary';
+const SHANGHAI_TEMPERATURE_SUMMARY_PATH = '/api/v1/devices/esp-sh1/temperature-summary';
 
 function isHttpEvent(event) {
   return Boolean(event?.requestContext?.http?.method ?? event?.httpMethod);
@@ -46,7 +47,8 @@ async function run(event, context) {
     });
   } catch {
     return http
-      ? ([TEMPERATURE_SUMMARY_PATH, LEGACY_TEMPERATURE_SUMMARY_PATH].includes(requestPath(event))
+      ? ([TEMPERATURE_SUMMARY_PATH, LEGACY_TEMPERATURE_SUMMARY_PATH,
+        SHANGHAI_TEMPERATURE_SUMMARY_PATH].includes(requestPath(event))
         ? summaryUnavailable()
         : serviceUnavailable())
       : { checked: 0, transitioned: 0, failed: 1 };

@@ -87,7 +87,7 @@ function countText(event) {
   return event.severity === 'n3' ? text : `${text}；本问题不重复提醒`;
 }
 
-function messageFor(alert, sentAtMs = Date.now()) {
+function messageFor(alert, sentAtMs, deviceName) {
   if (alert.type === 'temperature') {
     const event = alert.event;
     const templates = {
@@ -135,8 +135,8 @@ function messageFor(alert, sentAtMs = Date.now()) {
       Math.floor((alert.detectedAtMs - alert.lastSeenAtMs) / 60_000),
     );
     return {
-      title: `【注意·首次】鱼缸监控｜温控ESP1号连接中断`,
-      body: '设备：温控ESP1号（云端监测）\n'
+      title: `【注意·首次】鱼缸监控｜${deviceName}连接中断`,
+      body: `设备：${deviceName}（云端监测）\n`
         + `情况：已连续 ${minutes} 分钟未收到设备状态。\n`
         + '建议：检查设备供电、Wi-Fi 和网络连接。\n'
         + `时间：最后收到状态 ${formatBeijingTime(alert.lastSeenAtMs)}；检测 ${formatBeijingTime(alert.detectedAtMs)}（北京时间）\n`
@@ -146,8 +146,8 @@ function messageFor(alert, sentAtMs = Date.now()) {
   }
 
   return {
-    title: '【信息·恢复】鱼缸监控｜温控ESP1号连接已恢复',
-    body: '设备：温控ESP1号（云端监测）\n'
+    title: `【信息·恢复】鱼缸监控｜${deviceName}连接已恢复`,
+    body: `设备：${deviceName}（云端监测）\n`
       + '情况：云端已重新收到设备状态。\n'
       + '建议：无需操作，继续观察连接状态。\n'
       + `时间：恢复检测 ${formatBeijingTime(alert.detectedAtMs)}（北京时间）\n`
@@ -161,6 +161,7 @@ export function createBarkNotifier({
   fetchImpl = fetch,
   serverUrl = 'https://api.day.app',
   clock = Date.now,
+  deviceName = '温控ESP1号',
 }) {
   if (typeof barkKey !== 'string' || barkKey.length < 4) {
     throw new TypeError('A Bark key is required');
@@ -168,7 +169,7 @@ export function createBarkNotifier({
 
   return {
     async send(alert) {
-      const message = messageFor(alert, clock());
+      const message = messageFor(alert, clock(), deviceName);
       const response = await fetchImpl(`${serverUrl.replace(/\/$/, '')}/push`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
