@@ -6,22 +6,21 @@ bool DeliveryCoordinator::enqueue(const TemperatureEvent& event,
                                   std::optional<std::time_t> event_time) {
   bool queued = false;
   if (bark_enabled_) {
-    if (event.state == EventState::resolved &&
-        bark_outbox_.size() >= bark_capacity_) {
-      remove_pending(event.type);
+    std::optional<TemperatureEvent> prepared;
+    // Close the policy slot even when the recovery notice cannot be queued.
+    if (bark_outbox_.size() < bark_capacity_ ||
+        event.state == EventState::resolved) {
+      prepared = bark_policy_.prepare(event, "main_tank");
+      if (prepared && (prepared->state == EventState::resolved ||
+                       prepared->state == EventState::escalated)) {
+        remove_pending(prepared->type);
+      }
     }
     if (bark_outbox_.size() >= bark_capacity_) {
       ++bark_dropped_count_;
-    } else {
-      const auto prepared = bark_policy_.prepare(event, "main_tank");
-      if (prepared.has_value()) {
-        if (prepared->state == EventState::resolved ||
-            prepared->state == EventState::escalated) {
-          remove_pending(prepared->type);
-        }
-        bark_outbox_.push_back(BarkDeliveryRecord{*prepared, event_time});
-        queued = true;
-      }
+    } else if (prepared) {
+      bark_outbox_.push_back(BarkDeliveryRecord{*prepared, event_time});
+      queued = true;
     }
   }
   if (mqtt_enabled_) {

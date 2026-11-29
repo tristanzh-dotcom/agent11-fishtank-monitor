@@ -14,7 +14,82 @@ using aquarium::Severity;
 using aquarium::TemperatureEvent;
 using aquarium::TemperatureSample;
 
+namespace {
+
+void test_main_bark_resolution_retires_slot_while_outbox_is_full() {
+  const TemperatureEvent hot{EventType::high_temperature, EventState::opened,
+                             Severity::n2, 10, 28.0};
+  const TemperatureEvent cold{EventType::low_temperature, EventState::opened,
+                              Severity::n2, 20, 23.0};
+  const TemperatureEvent resolved_hot{EventType::high_temperature,
+                                      EventState::resolved, Severity::n2, 30,
+                                      26.0};
+  const TemperatureEvent unmatched{EventType::sensor_fault, EventState::resolved,
+                                   Severity::n2, 31, 26.0};
+
+  aquarium::DeliveryCoordinator delivery(1, true, false);
+  assert(delivery.enqueue(hot));
+  delivery.acknowledge_bark(true);
+  assert(delivery.enqueue(cold));
+  assert(!delivery.enqueue(unmatched));
+  assert(!delivery.enqueue(resolved_hot));
+  assert(delivery.bark_front()->type == cold.type);
+  delivery.acknowledge_bark(false);
+  assert(delivery.bark_front()->type == cold.type);
+  delivery.acknowledge_bark(true);
+
+  assert(!delivery.enqueue(cold));
+  assert(delivery.enqueue(hot));
+  assert(delivery.bark_front()->state == EventState::opened);
+  assert(delivery.bark_front()->notification_number == 1);
+  assert(delivery.enqueue(resolved_hot));
+  assert(!delivery.enqueue(resolved_hot));
+  assert(delivery.bark_front()->state == EventState::resolved);
+}
+
+void test_scoped_bark_resolution_retires_only_its_own_slot() {
+  const TemperatureEvent hot{EventType::high_temperature, EventState::opened,
+                             Severity::n2, 10, 28.0};
+  const TemperatureEvent resolved_hot{EventType::high_temperature,
+                                      EventState::resolved, Severity::n2, 30,
+                                      26.0};
+  const aquarium::transport::ScopedTemperatureEvent first{
+      "laosi_tank", "老四缸", hot};
+  const aquarium::transport::ScopedTemperatureEvent other{
+      "xiaohei_tank", "小黑缸", hot};
+
+  aquarium::transport::ScopedEventOutbox outbox(1);
+  assert(outbox.push(first));
+  outbox.pop();
+  assert(outbox.push(other));
+  // Unmatched resolutions must neither clear another tank nor consume slots.
+  for (int index = 0; index < 32; ++index) {
+    assert(!outbox.push({"unknown_" + std::to_string(index), "未知缸", resolved_hot}));
+  }
+  assert(!outbox.push({first.tank_key, first.tank_label, resolved_hot}));
+  assert(outbox.dropped_count() == 33);
+  assert(outbox.front()->tank_key == other.tank_key);
+  outbox.pop();
+
+  assert(!outbox.push(other));
+  assert(outbox.push({"new_tank", "测试缸", hot}));
+  outbox.pop();
+  assert(outbox.push(first));
+  assert(outbox.front()->event.state == EventState::opened);
+  assert(outbox.front()->event.notification_number == 1);
+  const aquarium::transport::ScopedTemperatureEvent recovery{
+      first.tank_key, first.tank_label, resolved_hot};
+  assert(outbox.push(recovery));
+  assert(!outbox.push(recovery));
+  assert(outbox.front()->event.state == EventState::resolved);
+}
+
+}  // namespace
+
 int main() {
+  test_main_bark_resolution_retires_slot_while_outbox_is_full();
+  test_scoped_bark_resolution_retires_only_its_own_slot();
+
   const TemperatureSample sample{30000, 26.25, 25.75};
   const auto telemetry = aquarium::transport::telemetry_json(sample);
   assert(telemetry ==
@@ -57,6 +132,7 @@ int main() {
   assert(bark.body.find("建议：核查最新水温及加热棒温控。") !=
          std::string::npos);
   assert(bark.body.find("时间：告警判定：时间未同步") != std::string::npos);
+  assert(bark.body.find("发送：时间不可用") != std::string::npos);
   assert(bark.body.find("提醒次数：本问题第 1 次告警") != std::string::npos);
   assert(bark.group == "aquarium");
   assert(bark.level == "timeSensitive");

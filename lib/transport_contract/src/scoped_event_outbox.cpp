@@ -3,20 +3,20 @@
 namespace aquarium::transport {
 
 bool ScopedEventOutbox::push(const ScopedTemperatureEvent& event) {
-  if (event.event.state == EventState::resolved &&
-      events_.size() >= capacity_) {
-    remove_pending(event.tank_key, event.event.type);
+  std::optional<TemperatureEvent> prepared;
+  // Close the policy slot even when the recovery notice cannot be queued.
+  if (events_.size() < capacity_ || event.event.state == EventState::resolved) {
+    prepared = bark_policy_.prepare(event.event, event.tank_key);
+    if (prepared && (prepared->state == EventState::resolved ||
+                     prepared->state == EventState::escalated)) {
+      remove_pending(event.tank_key, prepared->type);
+    }
   }
   if (events_.size() >= capacity_) {
     ++dropped_count_;
     return false;
   }
-  const auto prepared = bark_policy_.prepare(event.event, event.tank_key);
-  if (!prepared.has_value()) return false;
-  if (prepared->state == EventState::resolved ||
-      prepared->state == EventState::escalated) {
-    remove_pending(event.tank_key, prepared->type);
-  }
+  if (!prepared) return false;
   auto queued = event;
   queued.event = *prepared;
   events_.push_back(queued);

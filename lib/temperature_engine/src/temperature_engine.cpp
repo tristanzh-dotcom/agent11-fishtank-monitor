@@ -6,6 +6,8 @@ namespace aquarium {
 namespace {
 
 constexpr double kTemperatureComparisonEpsilon = 1e-9;
+// One nominal 30-second sampling interval plus scheduling jitter.
+constexpr std::uint64_t kRapidChangeMaxAnchorOvershootMs = 35000U;
 
 bool has_elapsed(std::uint64_t now_ms, std::uint64_t started_at_ms,
                  std::uint64_t duration_ms) {
@@ -238,22 +240,25 @@ std::vector<TemperatureEvent> TemperatureEngine::ingest(
                       display_c});
   }
 
-  while (!display_history_.empty() &&
-         sample.at_ms - display_history_.front().at_ms >
-             policy_.rapid_change_window_ms) {
-    display_history_.pop_front();
+  std::optional<double> rapid_change;
+  if (sample.at_ms >= policy_.rapid_change_window_ms) {
+    const auto cutoff = sample.at_ms - policy_.rapid_change_window_ms;
+    // Keep the latest sample at or before the rolling window boundary.
+    while (display_history_.size() > 1 && display_history_[1].at_ms <= cutoff) {
+      display_history_.pop_front();
+    }
+    if (!display_history_.empty() && display_history_.front().at_ms <= cutoff) {
+      const auto& anchor = display_history_.front();
+      if (cutoff - anchor.at_ms <= kRapidChangeMaxAnchorOvershootMs) {
+        rapid_change = std::fabs(display_c - *anchor.display_c);
+      } else {
+        display_history_.pop_front();
+      }
+    }
   }
-  const bool has_rapid_window =
-      !display_history_.empty() &&
-      sample.at_ms - display_history_.front().at_ms >=
-          policy_.rapid_change_window_ms;
-  const double rapid_change = has_rapid_window
-                                  ? std::fabs(display_c -
-                                              *display_history_.front().display_c)
-                                  : 0.0;
-  if (has_rapid_window && rapid_change >= policy_.rapid_change_c) {
+  if (rapid_change && *rapid_change >= policy_.rapid_change_c) {
     rapid_change_recovery_started_at_ms_.reset();
-    const Severity severity = rapid_change >= policy_.rapid_change_critical_c
+    const Severity severity = *rapid_change >= policy_.rapid_change_critical_c
                                   ? Severity::n3
                                   : Severity::n2;
     if (!rapid_change_open_) {
@@ -270,7 +275,7 @@ std::vector<TemperatureEvent> TemperatureEngine::ingest(
                         EventState::escalated, Severity::n3, sample.at_ms,
                         display_c});
     }
-  } else if (rapid_change_open_ && has_rapid_window) {
+  } else if (rapid_change_open_ && rapid_change) {
     if (!rapid_change_recovery_started_at_ms_.has_value()) {
       rapid_change_recovery_started_at_ms_ = sample.at_ms;
     }
@@ -283,6 +288,8 @@ std::vector<TemperatureEvent> TemperatureEngine::ingest(
       rapid_change_last_notified_at_ms_.reset();
       rapid_change_recovery_started_at_ms_.reset();
     }
+  } else {
+    rapid_change_recovery_started_at_ms_.reset();
   }
   if (rapid_change_open_ && rapid_change_last_notified_at_ms_.has_value() &&
       has_elapsed(sample.at_ms, *rapid_change_last_notified_at_ms_,

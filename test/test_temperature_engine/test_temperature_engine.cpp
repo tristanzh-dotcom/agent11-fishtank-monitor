@@ -191,6 +191,83 @@ void test_rapid_change_escalates_once_and_resolves_at_peak_severity() {
   assert(resolved[0].severity == Severity::n3);
 }
 
+void test_rapid_change_uses_latest_window_anchor_with_sampling_jitter() {
+  for (const std::uint64_t interval : {30000U, 30037U, 30412U}) {
+    TemperatureEngine engine;
+    for (std::uint64_t index = 0; index < 60; ++index) {
+      assert(engine.ingest(sample(index * interval, 25.0)).empty());
+    }
+
+    const auto opened = engine.ingest(sample(60 * interval, 26.0));
+    assert(opened.size() == 1);
+    assert(opened[0].type == EventType::temperature_rapid_change);
+    assert(opened[0].state == EventState::opened);
+    assert(opened[0].severity == Severity::n2);
+
+    const auto escalated = engine.ingest(sample(61 * interval, 27.0));
+    assert(escalated.size() == 1);
+    assert(escalated[0].type == EventType::temperature_rapid_change);
+    assert(escalated[0].state == EventState::escalated);
+    assert(escalated[0].severity == Severity::n3);
+
+    for (std::uint64_t index = 62; index < 181; ++index) {
+      for (const auto& event : engine.ingest(sample(index * interval, 27.0))) {
+        assert(event.type == EventType::temperature_rapid_change);
+        assert(event.state == EventState::reminder);
+        assert(event.severity == Severity::n3);
+        assert((index - 61) * interval >= 3600000);
+      }
+    }
+    const auto resolved = engine.ingest(sample(181 * interval, 27.0));
+    assert(resolved.size() == 1);
+    assert(resolved[0].type == EventType::temperature_rapid_change);
+    assert(resolved[0].state == EventState::resolved);
+    assert(resolved[0].severity == Severity::n3);
+  }
+}
+
+void test_rapid_change_rejects_stale_anchors_and_restarts_recovery() {
+  constexpr std::uint64_t window = 1800000;
+  TemperatureEngine engine;
+  assert(engine.ingest(sample(0, 25.0)).empty());
+  const auto opened = engine.ingest(sample(window + 35000, 26.0));
+  assert(opened.size() == 1);
+  assert(opened[0].state == EventState::opened);
+  assert(engine.ingest(sample(2 * window + 35000, 26.0)).empty());
+
+  const auto after_gap_at = 3 * window + 70001;
+  const auto after_gap = engine.ingest(sample(after_gap_at, 27.0));
+  assert(after_gap.size() == 1);
+  assert(after_gap[0].state == EventState::reminder);
+  assert(engine.ingest(sample(after_gap_at + window, 27.0)).empty());
+  const auto recovered = engine.ingest(sample(after_gap_at + 2 * window, 27.0));
+  assert(recovered.size() == 1);
+  assert(recovered[0].state == EventState::resolved);
+
+  TemperatureEngine no_recent_anchor;
+  assert(no_recent_anchor.ingest(sample(0, 25.0)).empty());
+  assert(no_recent_anchor.ingest(sample(window + 35001, 27.0)).empty());
+}
+
+void test_rapid_change_does_not_use_an_anchor_from_before_sensor_fault() {
+  constexpr std::uint64_t window = 1800000;
+  TemperatureEngine engine;
+  assert(engine.ingest(sample(0, 25.0)).empty());
+  assert(engine.ingest({window - 60000, std::nullopt, 25.0}).empty());
+  const auto fault = engine.ingest({window - 30000, std::nullopt, 25.0});
+  assert(fault.size() == 1);
+  assert(fault[0].type == EventType::sensor_fault);
+
+  const auto recovered = engine.ingest(sample(window + 1000, 26.0));
+  assert(recovered.size() == 1);
+  assert(recovered[0].type == EventType::sensor_fault);
+  assert(recovered[0].state == EventState::resolved);
+  const auto opened = engine.ingest(sample(2 * window + 1000, 27.0));
+  assert(opened.size() == 1);
+  assert(opened[0].type == EventType::temperature_rapid_change);
+  assert(opened[0].state == EventState::opened);
+}
+
 void test_gradient_requires_hysteresis_and_fresh_recovery_duration() {
   TemperatureEngine engine;
 
@@ -341,6 +418,9 @@ int main() {
   test_two_degree_change_over_30_minutes_opens_critical_rapid_change();
   test_rapid_change_resolves_after_30_minutes_of_stability_and_reopens();
   test_rapid_change_escalates_once_and_resolves_at_peak_severity();
+  test_rapid_change_uses_latest_window_anchor_with_sampling_jitter();
+  test_rapid_change_rejects_stale_anchors_and_restarts_recovery();
+  test_rapid_change_does_not_use_an_anchor_from_before_sensor_fault();
   test_gradient_requires_hysteresis_and_fresh_recovery_duration();
   test_sensor_fault_suppresses_temperature_reminders_and_requires_fresh_recovery();
   test_critical_high_temperature_reminds_after_60_minutes();

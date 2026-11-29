@@ -263,7 +263,7 @@ std::optional<TemperatureEvent> BarkAlertPolicy::prepare(
       break;
     }
   }
-  if (slot == nullptr) {
+  if (slot == nullptr && event.state != EventState::resolved) {
     for (auto& candidate : slots_) {
       if (!candidate.used) {
         candidate.used = true;
