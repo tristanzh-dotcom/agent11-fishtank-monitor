@@ -266,13 +266,15 @@ void begin() {
   Serial.println(ready ? "EXTENSION_LAN_READY" : "EXTENSION_LAN_KEY_UNAVAILABLE");
 }
 
-void tick(std::uint64_t now_ms) {
-  if (!ready || WiFi.status() != WL_CONNECTED) return;
+bool tick(std::uint64_t now_ms) {
+  if (!ready || WiFi.status() != WL_CONNECTED) return false;
   std::uint64_t receive_gap_ms{};
   std::uint32_t missed_frames{};
   bool session_changed{};
   bool accepted_any{};
-  for (int handled = 0; handled < 4; ++handled) {
+  constexpr int kPacketBudget = 4;
+  int handled = 0;
+  for (; handled < kPacketBudget; ++handled) {
     const int packet_size = udp.parsePacket();
     if (packet_size <= 0) break;
     ++counters.received;
@@ -300,13 +302,14 @@ void tick(std::uint64_t now_ms) {
     reducer.state.missed_frames = missed_frames;
     reducer.state.sender_session_changed = session_changed;
   }
+  return handled == kPacketBudget;
 }
 
 State snapshot(std::uint64_t now_ms) { return freshState(reducer, now_ms); }
 ReceiveCounters receiveCounters() { return counters; }
 #else
 void begin() {}
-void tick(std::uint64_t) {}
+bool tick(std::uint64_t) { return false; }
 State snapshot(std::uint64_t) { return {}; }
 ReceiveCounters receiveCounters() { return {}; }
 #endif

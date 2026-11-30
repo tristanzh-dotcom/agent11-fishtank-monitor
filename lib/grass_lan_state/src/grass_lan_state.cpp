@@ -241,13 +241,15 @@ void begin() {
   Serial.println(grass_ready ? "GRASS_LAN_READY" : "GRASS_LAN_KEY_UNAVAILABLE");
 }
 
-void tick(std::uint64_t now_ms) {
-  if (!grass_ready || WiFi.status() != WL_CONNECTED) return;
+bool tick(std::uint64_t now_ms) {
+  if (!grass_ready || WiFi.status() != WL_CONNECTED) return false;
   std::uint64_t receive_gap_ms{};
   std::uint32_t missed_frames{};
   bool session_changed{};
   bool accepted_any{};
-  for (int handled = 0; handled < 4; ++handled) {
+  constexpr int kPacketBudget = 4;
+  int handled = 0;
+  for (; handled < kPacketBudget; ++handled) {
     const int packet_size = grass_udp.parsePacket();
     if (packet_size <= 0) break;
     ++counters.received;
@@ -273,13 +275,14 @@ void tick(std::uint64_t now_ms) {
     grass_reducer.snapshot.missed_frames = missed_frames;
     grass_reducer.snapshot.sender_session_changed = session_changed;
   }
+  return handled == kPacketBudget;
 }
 
 State snapshot(std::uint64_t now_ms) { return freshState(grass_reducer, now_ms); }
 ReceiveCounters receiveCounters() { return counters; }
 #else
 void begin() {}
-void tick(std::uint64_t) {}
+bool tick(std::uint64_t) { return false; }
 State snapshot(std::uint64_t) { return {}; }
 ReceiveCounters receiveCounters() { return {}; }
 #endif

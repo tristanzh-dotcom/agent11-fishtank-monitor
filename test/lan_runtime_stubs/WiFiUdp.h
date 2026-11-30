@@ -10,12 +10,14 @@
 class WiFiUDP {
  public:
   inline static std::map<unsigned, std::deque<std::vector<std::uint8_t>>> queues;
+  inline static void (*on_packet_read)(){};
   int begin(unsigned port) { port_ = port; return 1; }
   int parsePacket() {
     if (available() || queues[port_].empty()) return 0;
     packet_ = queues[port_].front();
     queues[port_].pop_front();
     cursor_ = 0;
+    if (on_packet_read) on_packet_read();
     return static_cast<int>(packet_.size());
   }
   int available() const { return static_cast<int>(packet_.size() - cursor_); }

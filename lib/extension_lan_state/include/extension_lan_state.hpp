@@ -72,7 +72,8 @@ std::optional<TemperatureSample> nextTemperatureSample(
     const State& state, std::uint64_t at_ms,
     std::optional<std::uint64_t>* last_source_sampled_at_ms);
 void begin();
-void tick(std::uint64_t now_ms);
+// Returns true when the receive batch consumed its full four-packet budget.
+bool tick(std::uint64_t now_ms);
 State snapshot(std::uint64_t now_ms);
 ReceiveCounters receiveCounters();
 

@@ -29,6 +29,9 @@ c = source.index('void send_connectivity_notice(')
 d = source.index('void observe_time_sync()', c)
 Path('.build/connectivity_notice_globals.inc').write_text(source[a:b])
 Path('.build/connectivity_notice_send.inc').write_text(source[c:d])
+power_start = source.index('const char* actual_wifi_power_save()')
+power_end = source.index('void dump_diagnostic_log()', power_start)
+Path('.build/lan_power_save_readback.inc').write_text(source[power_start:power_end])
 PY
 c++ -std=c++17 -Wall -Wextra -Werror -DARDUINO \
   -Itest/lan_runtime_stubs -I.build -Ilib/temperature_engine/include \
@@ -38,3 +41,8 @@ c++ -std=c++17 -Wall -Wextra -Werror -DARDUINO \
   lib/grass_lan_state/src/grass_lan_state.cpp \
   lib/transport_contract/src/transport_contract.cpp -o .build/lan_main_pass_tests
 .build/lan_main_pass_tests
+for peer in esp2 esp3; do
+  for scenario in queued flood time_limit fresh cold; do
+    .build/lan_main_pass_tests "$scenario" "$peer"
+  done
+done

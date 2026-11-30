@@ -98,7 +98,9 @@ void water_display_crosses_only_the_query_path() {
   source.thermal_state[1] = ext::ThermalState::normal;
   source.water_temperature_c = 26.3F;
   source.water_state = ext::WaterDisplayState::active;
-  const auto packet = ext::encode(source, 9U, 1U, kKey);
+  const auto encoded = ext::encode(source, 9U, 1U, kKey);
+  assert(encoded.has_value());
+  const auto& packet = *encoded;
   rx::Reducer reducer{};
   assert(rx::accept(&reducer, packet, 1000U, kKey));
   const auto state = rx::freshState(reducer, 1000U);
@@ -148,7 +150,9 @@ void saved_round_offline_reaches_query_as_inactive() {
   source.water_temperature_c = 26.3F;
   source.water_state = controller.displayState(ext::SwitchState::offline, true);
   rx::Reducer reducer{};
-  assert(rx::accept(&reducer, ext::encode(source, 9U, 1U, kKey), 2000U, kKey));
+  const auto packet = ext::encode(source, 9U, 1U, kKey);
+  assert(packet.has_value());
+  assert(rx::accept(&reducer, *packet, 2000U, kKey));
   const auto state = rx::freshState(reducer, 2000U);
   assert(state.water_state == rx::WaterDisplayState::inactive);
   aquarium::transport::DailyTemperatureSummary summary{};

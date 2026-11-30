@@ -65,7 +65,8 @@ struct ReceiveCounters {
 ConnectivityEvent observeConnectivity(ConnectivityTracker* tracker,
                                       const State& state);
 void begin();
-void tick(std::uint64_t now_ms);
+// Returns true when the receive batch consumed its full four-packet budget.
+bool tick(std::uint64_t now_ms);
 State snapshot(std::uint64_t now_ms);
 ReceiveCounters receiveCounters();
 

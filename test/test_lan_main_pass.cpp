@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 #include <vector>
 
 namespace ext = aquarium::extension_lan;
@@ -32,13 +33,25 @@ namespace aquarium::temp_cfg {
 void tick(std::uint64_t) {}  // This regression exercises LAN connectivity only.
 }
 
-void queue_grass(unsigned sequence) {
+auto grass_packet(unsigned sequence) {
   grass::State s{};
   s.sampled_at_ms = sequence * 30000U;
   s.temperature_c[0] = 25.0F;
   s.thermal_state[0] = grass::ThermalState::normal;
-  const auto p = grass::encode(s, 9, sequence, {});
+  return grass::encode(s, 9, sequence, {});
+}
+
+void queue_grass(unsigned sequence) {
+  const auto p = grass_packet(sequence);
   WiFiUDP::queues[35115].push_back({p.begin(), p.end()});
+}
+
+auto extension_packet(unsigned sequence) {
+  ext::State state{};
+  state.sampled_at_ms = sequence * 10000U;
+  state.temperature_c[1] = 26.0F;
+  state.thermal_state[1] = ext::ThermalState::normal;
+  return ext::encode(state, 7U, sequence, {});
 }
 struct {
   std::vector<aquarium::transport::BarkMessage> messages;
@@ -59,14 +72,133 @@ struct {
 #include "connectivity_notice_globals.inc"
 #include "connectivity_notice_send.inc"
 
+enum wifi_ps_type_t { WIFI_PS_NONE, WIFI_PS_MIN_MODEM };
+constexpr int ESP_OK = 0;
+wifi_ps_type_t driver_power_mode = WIFI_PS_MIN_MODEM;
+int driver_power_result = ESP_OK;
+
+int esp_wifi_get_ps(wifi_ps_type_t* mode) {
+  if (driver_power_result == ESP_OK) *mode = driver_power_mode;
+  return driver_power_result;
+}
+
+#include "lan_power_save_readback.inc"
+
+void test_power_save_readback() {
+  assert(std::strcmp(actual_wifi_power_save(), "enabled") == 0);
+  driver_power_mode = WIFI_PS_NONE;
+  assert(std::strcmp(actual_wifi_power_save(), "none") == 0);
+  driver_power_result = -1;
+  assert(std::strcmp(actual_wifi_power_save(), "unavailable") == 0);
+  std::puts("PASS actual_wifi_power_save");
+}
+
 void connectivity_pass() {
   std::uint64_t now_ms = monotonic_millis();
   // Generated verbatim from main.cpp's connectivity portion by the runner.
 #include "lan_main_pass.inc"
 }
 
-int main() {
-  ext::begin(); grass::begin();
+void test_receive_budget(std::string_view scenario, bool grass_source) {
+  bark.wait = false;
+  auto& queue = WiFiUDP::queues[grass_source ? 35115U : 35112U];
+  const auto packet = [grass_source](unsigned sequence) {
+    return grass_source ? grass_packet(sequence) : extension_packet(sequence);
+  };
+  const auto queue_valid = [&queue, &packet](unsigned sequence) {
+    const auto bytes = packet(sequence);
+    queue.push_back({bytes.begin(), bytes.end()});
+  };
+  const auto received_at = [grass_source]() {
+    return grass_source ? grass::snapshot(clock_ms).received_at_ms
+                        : ext::snapshot(clock_ms).received_at_ms;
+  };
+  const auto received = [grass_source]() {
+    return grass_source ? grass::receiveCounters().received
+                        : ext::receiveCounters().received;
+  };
+
+  const bool cold = scenario == "cold";
+  if (!cold) {
+    queue_valid(1U);
+    connectivity_pass();
+  }
+  assert(bark.messages.empty());
+  const auto prior_received = received();
+  clock_ms = scenario == "fresh" ? 76000U : 76001U;
+  if (cold || scenario == "flood") {
+    const unsigned malformed_count = cold ? 4U : 21U;
+    for (unsigned i = 0; i < malformed_count; ++i) queue.push_back({1, 2, 3});
+  } else {
+    queue.push_back({1, 2, 3});
+    queue_valid(1U);  // Duplicate.
+    auto wrong_signature = packet(2U);
+    wrong_signature.back() ^= 1U;
+    queue.push_back({wrong_signature.begin(), wrong_signature.end()});
+    queue_valid(1U);
+  }
+  queue_valid(2U);
+
+  if (scenario == "queued") {
+    WiFiUDP::on_packet_read = [] {
+      clock_ms += 5U;
+      WiFiUDP::on_packet_read = nullptr;
+    };
+    connectivity_pass();
+    assert(bark.messages.empty() && "a queued valid packet must prevent a stale Bark notice");
+    assert(queue.empty() && "a valid fifth packet must be processed before the stale decision");
+    assert(received() - prior_received == 5U);
+    assert(received_at() == 76006U && "catch-up uses the refreshed monotonic time");
+  } else if (scenario == "flood") {
+    connectivity_pass();
+    assert(received() - prior_received == 8U);
+    assert(bark.messages.size() == 1U);
+    assert(bark.messages[0].fingerprint.find("offline") != std::string::npos);
+    clock_ms += 50U;
+    connectivity_pass();
+    assert(received() - prior_received == 16U);
+    assert(bark.messages.size() == 1U);
+    clock_ms += 50U;
+    connectivity_pass();
+    assert(queue.empty());
+    assert(bark.messages.size() == 2U);
+    assert(bark.messages[1].fingerprint.find("recovered") != std::string::npos);
+    connectivity_pass();
+    assert(bark.messages.size() == 2U);
+  } else {
+    const bool time_limit = scenario == "time_limit";
+    assert(time_limit || cold || scenario == "fresh");
+    if (time_limit) {
+      WiFiUDP::on_packet_read = [] {
+        clock_ms += 25U;
+        WiFiUDP::on_packet_read = nullptr;
+      };
+    }
+    connectivity_pass();
+    assert(received() - prior_received == 4U && queue.size() == 1U);
+    assert(bark.messages.size() == (time_limit ? 1U : 0U));
+    clock_ms += 50U;
+    connectivity_pass();
+    assert(queue.empty());
+    assert(bark.messages.size() == (time_limit ? 2U : 0U));
+    if (time_limit) {
+      assert(bark.messages[0].fingerprint.find("offline") != std::string::npos);
+      assert(bark.messages[1].fingerprint.find("recovered") != std::string::npos);
+    }
+  }
+  std::printf("PASS %s receive budget %.*s\n", grass_source ? "ESP3" : "ESP2",
+              static_cast<int>(scenario.size()), scenario.data());
+}
+
+int main(int argc, char** argv) {
+  ext::begin();
+  grass::begin();
+  if (argc == 3) {
+    test_receive_budget(argv[1], std::string_view(argv[2]) == "esp3");
+    return 0;
+  }
+  assert(argc == 1);
+  test_power_save_readback();
   WiFi.rssi_queries = 0U;
   Serial.rssi_markers = 0U;
   ext::State s{};

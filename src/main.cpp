@@ -24,6 +24,7 @@
 #include <WiFi.h>
 #include <esp_sntp.h>
 #include <esp_system.h>
+#include <esp_wifi.h>
 #if !defined(AQUARIUM_DISABLE_TAB5_LAN)
 #include <WiFiUdp.h>
 #endif
@@ -47,7 +48,7 @@ namespace {
 #include "tab5_lan_secret.hpp"
 #endif
 
-constexpr char kFirmwareVersion[] = "esp1-temp-config-20261018.1";
+constexpr char kFirmwareVersion[] = "esp1-lan-rx-20261130.1";
 constexpr std::uint8_t kOneWirePin = 4;
 constexpr std::time_t kMinimumReasonableEpochSeconds = 1700000000;
 constexpr std::size_t kDiagnosticLogCapacity =
@@ -216,6 +217,12 @@ void record_grass_diagnostic(DiagnosticEvent event, std::uint64_t uptime_ms,
       counters.rejected);
 }
 
+const char* actual_wifi_power_save() {
+  wifi_ps_type_t mode{};
+  if (esp_wifi_get_ps(&mode) != ESP_OK) return "unavailable";
+  return mode == WIFI_PS_NONE ? "none" : "enabled";
+}
+
 void dump_diagnostic_log() {
   Serial.printf("DIAG_BEGIN count=%u overwritten=%lu storage=%s\n",
                 static_cast<unsigned>(diagnostic_log.count),
@@ -315,8 +322,7 @@ void dump_diagnostic_log() {
   const auto extension_rx = aquarium::extension_lan::receiveCounters();
   const auto grass_rx = aquarium::grass_lan::receiveCounters();
   Serial.printf("DIAG firmware=%s counters_scope=boot\n", kFirmwareVersion);
-  Serial.printf("DIAG wifi_power_save=%s\n",
-                WiFi.getSleep() == WIFI_PS_NONE ? "none" : "enabled");
+  Serial.printf("DIAG wifi_power_save=%s\n", actual_wifi_power_save());
   Serial.printf("DIAG_RX source=ESP2 received=%lu accepted=%lu rejected=%lu\n",
                 static_cast<unsigned long>(extension_rx.received),
                 static_cast<unsigned long>(extension_rx.accepted),
@@ -649,6 +655,8 @@ void connect_wifi(std::uint64_t now_ms) {
     if (!was_connected) {
       Serial.print("wifi connected ip=");
       Serial.println(WiFi.localIP());
+      Serial.printf("DIAG_WIFI_PS event=WIFI_UP wifi_power_save=%s\n",
+                    actual_wifi_power_save());
       const std::uint32_t reconnect_ms =
           diagnostic_wifi_down_pending
               ? static_cast<std::uint32_t>(now_ms -
@@ -738,10 +746,21 @@ void loop() {
   diagnostic_has_loop_time = true;
 
   connect_wifi(now_ms);
+  constexpr std::uint64_t kCatchUpEntryBudgetMs = 25U;
   now_ms = monotonic_millis();
-  aquarium::extension_lan::tick(now_ms);
+  const bool extension_batch_full = aquarium::extension_lan::tick(now_ms);
   observe_time_sync();
   auto latest_extension_state = aquarium::extension_lan::snapshot(now_ms);
+  // A full batch can leave a valid datagram queued behind rejected ones.
+  if (extension_batch_full && latest_extension_state.has_packet &&
+      !latest_extension_state.fresh) {
+    const auto catch_up_at_ms = monotonic_millis();
+    if (catch_up_at_ms - now_ms < kCatchUpEntryBudgetMs) {
+      now_ms = catch_up_at_ms;
+      aquarium::extension_lan::tick(now_ms);
+      latest_extension_state = aquarium::extension_lan::snapshot(now_ms);
+    }
+  }
   record_extension_packet(latest_extension_state);
   if (runtime_config.bark_enabled && WiFi.status() == WL_CONNECTED) {
     const auto transition = aquarium::extension_lan::observeConnectivity(
@@ -777,7 +796,16 @@ void loop() {
   // The ESP2 Bark request above is synchronous. Poll ESP3 after it returns,
   // using the current clock, before making this source's connectivity decision.
   now_ms = monotonic_millis();
-  aquarium::grass_lan::tick(now_ms);
+  const bool grass_batch_full = aquarium::grass_lan::tick(now_ms);
+  grass_state = aquarium::grass_lan::snapshot(now_ms);
+  if (grass_batch_full && grass_state.has_packet && !grass_state.fresh) {
+    const auto catch_up_at_ms = monotonic_millis();
+    if (catch_up_at_ms - now_ms < kCatchUpEntryBudgetMs) {
+      now_ms = catch_up_at_ms;
+      aquarium::grass_lan::tick(now_ms);
+      grass_state = aquarium::grass_lan::snapshot(now_ms);
+    }
+  }
   const auto grass_rx = aquarium::grass_lan::receiveCounters();
   if (!diagnostic_grass_rejection_recorded && grass_rx.rejected > 0U) {
     record_grass_diagnostic(DiagnosticEvent::grass_rejected, now_ms,
@@ -785,7 +813,6 @@ void loop() {
     persist_diagnostic_log();
     diagnostic_grass_rejection_recorded = true;
   }
-  grass_state = aquarium::grass_lan::snapshot(now_ms);
   record_grass_packet(grass_state);
   if (runtime_config.bark_enabled && WiFi.status() == WL_CONNECTED) {
     const auto grass_transition =
